@@ -416,8 +416,6 @@ Verification included:
 
 The SystemVerilog files were imported into **Intel Quartus** for FPGA development and synthesis. The resulting hardware architecture was inspected using the Quartus **RTL Viewer**.
 
-![RTL Viewer](/images/processor-architecture.png)
-
 ---
 
 ## Key Design Challenges
