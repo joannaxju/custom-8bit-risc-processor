@@ -1,39 +1,90 @@
 # Custom 8-Bit RISC Processor
 
-A custom 8-bit RISC processor designed from the instruction set architecture (ISA) through SystemVerilog RTL implementation, assembly programming, verification, and machine-code generation.
+A single-cycle 8-bit RISC processor designed from the instruction set architecture (ISA) through SystemVerilog RTL, assembly programming, and machine-code generation. The processor uses a **9-bit fixed-length instruction format** and an **8-bit datapath**, and runs three workloads that operate on 16-bit and 32-bit data.
 
-The processor uses a **9-bit fixed-length instruction format** and an **8-bit datapath**, requiring careful instruction encoding and hardware/software co-design within a constrained architecture.
+The project covers the full hardware/software flow: ISA design, a custom C++ assembler, three assembly programs, and the SystemVerilog processor that executes them.
 
-## Overview
+---
 
-This project involved designing and implementing a complete processor architecture, including:
+## Goal and Scope
 
-* Custom 9-bit instruction set architecture
-* 8-bit datapath
-* Multiple instruction formats
-* 8 general-purpose registers
-* Dedicated constant registers
-* Arithmetic Logic Unit (ALU)
-* Carry, equal, and less-than flags
-* Register file
-* Control logic
-* Program counter and instruction-fetch unit
-* Instruction and data memory
-* Register-indirect memory addressing
-* PC-relative branching
-* Custom assembly language
-* Custom assembler for 9-bit machine-code generation
-* SystemVerilog RTL implementation
-* Questa/ModelSim simulation
-* Intel Quartus FPGA development
+The goal was a processor that correctly runs three required programs. It is a single-cycle design, and performance optimization was not a goal, so the design effort went into the ISA and the hardware/software tradeoffs that make the programs fit.
 
-The ISA was designed around the target computational workloads, balancing instruction encoding constraints with hardware complexity and program requirements.
+---
+
+## Design Constraints
+
+The three required programs work on 16-bit and 32-bit values, but the datapath is only 8 bits wide. Each constraint led to the next:
+
+1. **8-bit datapath, 16-bit and larger data.** Every 16-bit or 32-bit operation has to be built from byte-sized steps, which makes the assembly algorithms long and elaborate.
+2. **Multi-byte algorithms need more instruction variety.** Adds with carry, shifts, and rotates are needed to propagate data across bytes.
+3. **Only 9 bits per instruction.** That limits how many instructions can exist, how many registers each instruction can name, and how large a branch offset can be. All 8 opcodes are in use.
+4. **Branch reach.** The programs contain large loops and nested loops, but the offset field is small, so jump distance became the hardest tradeoff.
+
+---
+
+## Design Decisions
+
+### A small, functionally complete instruction set
+
+`and` and `xor` together with constants give a complete logic set, so `or` and `not` were removed. XOR with an all-ones value is NOT, and OR can be built from the two (`a OR b = (a XOR b) XOR (a AND b)`).
+
+Constants come from the ISA itself. `and RL, RM` produces zero (RL and RM share no set bits), and `addi` builds any other value from there. For example, program 2 builds 255 with seventeen `addi R1, 15` instructions.
+
+### Reduced register encodings and constant registers
+
+Arithmetic and logic (A-type) instructions name only four registers, R1, R2, RL, and RM, because the ALU did not need access to all eight and the instruction word had no room for it. RL (`0x01`) and RM (`0x80`) are read-only constants. They supply zero without spending a dedicated register, and they also serve as bit masks. In program 3, RL tests the low bit and RM isolates and flips the sign bit.
+
+### R3 as an implicit accumulator
+
+A-type instructions always write to R3. An explicit destination field would not fit in 9 bits (3-bit opcode, two 2-bit sources, and a 2-bit function field already use all of them), so the implicit destination saves a register field. The cost is extra `mov` instructions to copy results out of R3.
+
+### Carry-aware arithmetic
+
+Programs 1 to 3 work on 16-bit and 32-bit data, so `adc` and the rotate-through-carry instructions (`rlc`, `rrc`) let a multi-byte add or shift propagate carry from one byte to the next. `add` and the shift instructions update the carry flag for the same purpose.
+
+### Unsigned hardware, signed software
+
+`cmp` and `addi` are unsigned on purpose. Signed arithmetic is handled in the assembly algorithms instead of in hardware, which keeps the datapath and control logic simple. The cost is more instructions in the programs.
+
+### Control flow: `ju` and `bge`
+
+The branch group was reduced to `ju` (backward jump) and `bge` (forward conditional branch), with `done` encoded as a `ju` with offset 0.
+
+- `ju` exists to support loops. The programs require large loops and nested loops, so a backward jump was essential.
+- `bge` also doubles as a forward jump. If it follows a compare that always evaluates greater-or-equal, such as comparing a register with itself, the branch is always taken. This removed the need for a dedicated jump-down instruction.
+
+### Trading instructions for branch reach
+
+The original design had six branch types: `ju`, `jd`, `be`, `bge`, `ble`, and `done`. Six types need a 3-bit type field, which left only 3 bits for the offset (a reach of 7 instructions). That was far too short for loops that span tens to hundreds of instructions.
+
+Removing `be`, `ble`, `jd`, `or`, and `not` shrank the branch group to two types, so the type field dropped from 3 bits to 1 and the offset grew from 3 bits to 5 (a reach of 31). The offset was changed partway through the design, before the programs were fully chained with 3-bit offsets.
+
+| | 3-bit offset (estimated) | 5-bit offset (final) |
+|---|---|---|
+| Program 1 | ~30 `ju` instructions | 8 `ju` instructions |
+| Program 2 | 50+ `ju` instructions; ~300 lines projected to grow past 1,000 | 23 `ju` instructions; 343 instructions |
+
+The 3-bit figures are estimates, since that version was never completed. A chain is one `ju` in the sequence that carries a loop's end back to its start, because the short reach forces each long jump to be split into several.
+
+### Costs of these choices
+
+- **Constants are expensive.** `addi` is 29% to 38% of each program because its immediate is only 4 bits wide.
+- **Chaining adds code and runtime.** Long backward jumps run through chains of `ju` instructions. In program 3 the main loop is a 42-jump chain, and about 31% of the program is spent on `ju` instructions and always-true compare-and-branch pairs.
+- **`addi` reaches only R1 to R4.** Incrementing a higher register takes three instructions: `mov` it into R1, `addi`, and `mov` it back.
+- **The accumulator adds moves.** Program 3 spends 64 `mov` instructions copying results out of R3.
 
 ---
 
 ## Target Programs
 
-The processor was designed to execute three computational workloads. Each program is written in the custom assembly language and converted into 9-bit machine code using the [custom assembler](/assembler). The resulting machine code is stored in instruction ROM for execution by the processor.
+Each program is written in the custom assembly language and converted into 9-bit machine code by the [custom assembler](assembler/). The machine code is loaded into the instruction ROM.
+
+| Program | Instructions | `addi` share | `ju` instructions |
+|---|---|---|---|
+| 1. Closest and farthest Hamming pairs | 102 | 29% | 8 |
+| 2. Closest and farthest arithmetic pairs | 343 | 38% | 23 |
+| 3. 16 × 16-bit multiplication | 979 | 36% | 74 |
 
 ### 1. Closest and Farthest Hamming Pairs
 
@@ -54,9 +105,7 @@ Finds the minimum and maximum absolute arithmetic differences among pairs of sig
 
 ### 3. 16 × 16-bit Multiplication
 
-Performs signed 16-bit × 16-bit multiplication to produce a 32-bit result.
-
-The multiplication algorithm uses **shift-and-add arithmetic** rather than a dedicated multiplication instruction.
+Performs signed 16-bit × 16-bit multiplication to produce a 32-bit result, using shift-and-add arithmetic rather than a multiply instruction.
 
 - Input: Two signed 16-bit values
 - Output: 32-bit signed product
@@ -67,13 +116,21 @@ The multiplication algorithm uses **shift-and-add arithmetic** rather than a ded
 
 ## Processor Architecture
 
-![Processor Architecture](/images/processor-architecture.png)
+![Processor Architecture](images/processor-architecture.png)
+
+| **Component**         | **Specification**                             |
+| --------------------- | --------------------------------------------- |
+| **Datapath**          | 8-bit, single-cycle                           |
+| **Instruction Width** | 9-bit                                         |
+| **Data Memory**       | `2^8` bytes (256 bytes)                       |
+| **Instruction ROM**   | `2^10` instructions (1024 instructions)       |
+| **Register File**     | `2^3` registers (8 general-purpose registers) |
 
 ---
 
-## Instruction Set Architecture
+## Instruction Set Summary
 
-The processor uses **9-bit fixed-length instructions** divided into five instruction formats.
+The processor uses **9-bit fixed-length instructions** in five formats. The full specification, encodings, and worked examples are in [`ISA.md`](ISA.md).
 
 | Type | Format                                               | Instructions               |
 | ---- | ---------------------------------------------------- | -------------------------- |
@@ -83,385 +140,90 @@ The processor uses **9-bit fixed-length instructions** divided into five instruc
 | D    | `opcode[8:6] funct[5:4] unused[3] register[2:0]`     | `shl`, `rlc`, `shr`, `rrc` |
 | E    | `opcode[8:6] type[5] offset[4:0]`                    | `ju`, `bge`, `done`        |
 
-### Opcode Map
+---
 
-| Opcode | Instruction Group          |
-| ------ | -------------------------- |
-| `000`  | `and`, `xor`, `add`, `adc` |
-| `001`  | `mov`                      |
-| `010`  | `lb`                       |
-| `011`  | `sb`                       |
-| `100`  | `cmp`                      |
-| `101`  | `addi`                     |
-| `110`  | `shl`, `rlc`, `shr`, `rrc` |
-| `111`  | `ju`, `bge`, `done`        |
+## Toolchain
 
-For the complete ISA specification, instruction encodings, and examples, see [`ISA.md`](ISA.md).
+### Assembler
+
+A [custom assembler](assembler/) written in C++ converts assembly source files into 9-bit machine-code files for the instruction ROM. It works in two passes: the first pass records the address of every label, and the second encodes each instruction into its 9-bit machine code.
+
+For `ju` and `bge`, the assembler computes the PC-relative offset from the resolved label addresses (`pc - target` for `ju`, `target - pc` for `bge`). The offset must fit in the 5-bit field (0 to 31). The assembler stops with an error if an offset is out of range, a label is unknown, an instruction is not part of the ISA, or a branch is missing its label. Mnemonics and register names are case-insensitive.
+
+Chains of jumps for long-distance control flow are written manually in the assembly programs. The offset check is what makes the branch-reach limit concrete, since any jump that is too long is rejected.
+
+### Build and Run
+
+Build the assembler with `make`, then assemble a program by giving it a source file and a destination file:
+
+```
+cd assembler
+make
+./assembler ../assembly_code/program1.txt ../machine_code/machine_code_p1.txt
+```
+
+The output file contains one 9-bit binary instruction per line, ready to load into the instruction ROM. The assembler prints `DONE` on success. `make clean` removes the built files.
+
+### Simulation
+
+To run a program on the processor in ModelSim/Questa:
+
+1. Assemble the program you want to test (see above).
+2. Place the generated machine-code file in the same directory as the SystemVerilog files and the testbench, along with `test0.txt` to `test9.txt`, so ModelSim can see them. All of the `.sv` files must be present.
+3. In `ir.sv`, uncomment the `$readmemb` line for that program's machine-code file (`machine_code_p1.txt`, `machine_code_p2.txt`, or `machine_code_p3.txt`) and comment out the other two. The file name is resolved relative to the simulation's working directory, which is why the machine code must sit with the other files.
+4. Compile all of the files in `processor_files/` and the testbench for that program, then run the simulation. The testbench loads `test0.txt` to `test9.txt` automatically as the program inputs.
+
+The machine code and the testbench must be for the same program:
+
+| Program | Machine code | Testbench |
+|---|---|---|
+| 1. Hamming pairs | `machine_code_p1.txt` | `test_bench_program1.sv` |
+| 2. Arithmetic pairs | `machine_code_p2.txt` | `test_bench_program2.sv` |
+| 3. Multiplication | `machine_code_p3.txt` | `test_bench_program3.sv` |
 
 ---
 
-## Register Architecture
+## Hardware Implementation
 
-The processor contains **eight general-purpose 8-bit registers**, `R1`–`R8`, along with two **dedicated read-only constant registers**, `RL` and `RM`.
+The processor is implemented in **SystemVerilog** using modular RTL components. `top_level.sv` integrates the datapath, control logic, register file, memory, and program-control components.
 
-### General-Purpose Registers
-
-| Encoding | Register |
-| -------- | -------- |
-| `000`    | R1       |
-| `001`    | R2       |
-| `010`    | R3       |
-| `011`    | R4       |
-| `100`    | R5       |
-| `101`    | R6       |
-| `110`    | R7       |
-| `111`    | R8       |
-
-Some instruction formats use reduced register fields to fit within the 9-bit instruction width.
-
-A-type instructions use 2-bit register fields and therefore access `R1`, `R2`, and two dedicated read-only constant registers:
-
-| Encoding | Register | Value           |
-| -------- | -------- | --------------- |
-| `00`     | R1       | General-purpose |
-| `01`     | R2       | General-purpose |
-| `10`     | RL       | `0b0000_0001`   |
-| `11`     | RM       | `0b1000_0000`   |
-
-`RL` and `RM` are **not additional general-purpose registers**. They are read-only constant register mappings that provide frequently used values without requiring immediate operands.
-
-A-type instructions write their result to **R3**, giving this instruction group accumulator-like behavior.
+| **Module**                                             | **Description**                                                             |
+| ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| [`top_level.sv`](processor_files/top_level.sv)         | Top-level processor module integrating all datapath and control components  |
+| [`alu.sv`](processor_files/alu.sv)                     | Arithmetic and logic operations                                             |
+| [`shifter.sv`](processor_files/shifter.sv)             | Shift and rotate operations                                                 |
+| [`compare.sv`](processor_files/compare.sv)             | Compares register operands and generates comparison flags                   |
+| [`flags.sv`](processor_files/flags.sv)                 | Stores and manages processor status flags                                   |
+| [`reg_file.sv`](processor_files/reg_file.sv)           | General-purpose register file                                               |
+| [`reg_lut.sv`](processor_files/reg_lut.sv)             | Register lookup / constant register mapping                                 |
+| [`pc.sv`](processor_files/pc.sv)                       | Program counter                                                             |
+| [`ir.sv`](processor_files/ir.sv)                       | Instruction ROM: 1024 x 9-bit, loaded from a machine-code file with `$readmemb`  |
+| [`control.sv`](processor_files/control.sv)             | Instruction decoding and processor control signals                          |
+| [`branch_jump.sv`](processor_files/branch_jump.sv)     | Branch and jump address/control logic                                       |
+| [`data_memory.sv`](processor_files/data_memory.sv)     | Data memory interface and storage                                           |
+| [`alu_src_mux.sv`](processor_files/alu_src_mux.sv)     | Selects ALU input sources                                                   |
+| [`c_src_mux.sv`](processor_files/c_src_mux.sv)         | Selects carry/input source                                                  |
+| [`data_src_mux.sv`](processor_files/data_src_mux.sv)   | Selects data source for the datapath                                        |
+| [`reg_w_src_mux.sv`](processor_files/reg_w_src_mux.sv) | Selects the value written back to the register file                         |
 
 ---
 
-## Instruction Set
+## Repository Layout
 
-### Arithmetic & Logical Operations
-
-| Instruction | Description                     |
-| ----------- | ------------------------------- |
-| `and`       | Bitwise AND                     |
-| `xor`       | Bitwise XOR                     |
-| `add`       | Addition with carry flag update |
-| `adc`       | Addition with carry             |
-
-Example:
-
-```asm
-and R1, R2
 ```
-
-If:
-
-```text
-R1 = 00010001
-R2 = 10010000
-```
-
-then:
-
-```text
-R3 = 00010000
-```
-
----
-
-### Data Movement & Memory
-
-| Instruction | Description                    |
-| ----------- | ------------------------------ |
-| `mov`       | Move a value between registers |
-| `lb`        | Load a byte from memory        |
-| `sb`        | Store a byte to memory         |
-
-Example:
-
-```asm
-mov R1, R2
-```
-
-Register-indirect memory operations use a register as the memory address:
-
-```asm
-lb R1, R2
-```
-
-```text
-R2 ← memory[R1]
-```
-
-and:
-
-```asm
-sb R1, R2
-```
-
-```text
-memory[R2] ← R1
+.
+├── assembler/        C++ assembler (assembly -> 9-bit machine code)
+├── assembly_code/    Assembly source for the three target programs
+├── machine_code/     Assembled machine code loaded into instruction ROM
+├── processor_files/  SystemVerilog RTL for the processor
+├── testbenches/      Processor-level testbenches and program input data (test0-test9)
+├── images/           Diagrams and screenshots
+├── ISA.md            Full instruction set specification
+└── README.md
 ```
 
 ---
 
-### Comparison
+## Tools
 
-`cmp` compares two register values and updates the comparison flags.
-
-```asm
-cmp R1, R2
-```
-
-The less-than flag is determined from the unsigned comparison of the operands.
-
----
-
-### Immediate Arithmetic
-
-`addi` adds a 4-bit unsigned immediate value to a register.
-
-```asm
-addi R1, 3
-```
-
-Example:
-
-```text
-R1 = 00010001
-
-addi R1, 3
-
-R1 = 00010100
-```
-
----
-
-### Shift & Rotate
-
-| Instruction | Description                |
-| ----------- | -------------------------- |
-| `shl`       | Shift left                 |
-| `rlc`       | Rotate left through carry  |
-| `shr`       | Shift right                |
-| `rrc`       | Rotate right through carry |
-
-Example:
-
-```asm
-shl R1
-```
-
-Shift and rotate operations interact with the carry flag to support multi-byte arithmetic.
-
----
-
-## Control Flow
-
-The processor uses **PC-relative addressing** for control-flow instructions.
-
-### `ju`
-
-Unconditionally modifies the program counter relative to its current position.
-
-```asm
-ju 7
-```
-
-### `bge`
-
-Branches based on the processor's comparison state.
-
-```asm
-bge 7
-```
-
-### `done`
-
-Signals that program execution has completed.
-
-```asm
-done
-```
-
-`done` is encoded as a `ju` with a zero offset.
-
----
-
-## Addressing Modes
-
-The processor supports several addressing mechanisms.
-
-### Register Addressing
-
-Arithmetic and logical operations operate directly on register operands.
-
-```asm
-add R1, R2
-```
-
-### Register-Indirect Addressing
-
-Memory operations use the contents of a register as a memory address.
-
-```asm
-lb R1, R2
-sb R1, R2
-```
-
-### Immediate Addressing
-
-`addi` provides a 4-bit unsigned immediate operand.
-
-```asm
-addi R1, 3
-```
-
-### PC-Relative Addressing
-
-Jump and branch instructions calculate their target relative to the current program counter.
-
----
-
-### Custom Assembler
-
-A [`custom assembler`](/assembler) written in C++ was developed to convert assembly source files into **9-bit machine-code files** used by the processor's instruction ROM.
-
-The assembler:
-
-* Reads an assembly text file as input
-* Parses assembly instructions, operands, and labels
-* Converts each instruction into its corresponding 9-bit machine-code encoding
-* Resolves labels and calculates the required **PC-relative branch offsets**
-* Outputs the resulting machine code to a text file for use in the instruction ROM
-
-**Branch chaining is handled manually in the assembly programs.** Because the ISA has a limited branch offset field, long-distance control flow is implemented by chaining multiple branches together. The assembler automatically calculates the offsets for each branch based on the resolved label locations.
-
----
-
-## Hardware (SystemVerilog) Implementation
-
-The processor is implemented in **SystemVerilog** using modular RTL components. The `top_level.sv` module integrates the datapath, control logic, register file, memory, and program-control components into the complete processor.
-
-### Architecture Specifications
-
-| **Component**         | **Specification**                             |
-| --------------------- | --------------------------------------------- |
-| **Datapath**          | 8-bit                                         |
-| **Instruction Width** | 9-bit                                         |
-| **Data Memory**       | `2^8` bytes (256 bytes)                       |
-| **Instruction ROM**   | `2^10` instructions (1024 instructions)       |
-| **Register File**     | `2^3` registers (8 general-purpose registers) |
-
-### Processor Modules
-
-| **Module**                                                                                                               | **Description**                                                            |
-| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| [`top_level.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/top_level.sv)         | Top-level processor module integrating all datapath and control components |
-| [`alu.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/alu.sv)                     | Arithmetic and logic operations                                            |
-| [`shifter.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/shifter.sv)             | Shift and rotate operations                                                |
-| [`compare.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/compare.sv)             | Compares register operands and generates comparison flags                  |
-| [`flags.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/flags.sv)                 | Stores and manages processor status flags                                  |
-| [`reg_file.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/reg_file.sv)           | General-purpose register file                                              |
-| [`reg_lut.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/reg_lut.sv)             | Register lookup / constant register mapping                                |
-| [`pc.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/pc.sv)                       | Program counter                                                            |
-| [`ir.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/ir.sv)                       | Instruction register                                                       |
-| [`control.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/control.sv)             | Instruction decoding and processor control signals                         |
-| [`branch_jump.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/branch_jump.sv)     | Branch and jump address/control logic                                      |
-| [`data_memory.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/data_memory.sv)     | Data memory interface and storage                                          |
-| [`alu_src_mux.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/alu_src_mux.sv)     | Selects ALU input sources                                                  |
-| [`c_src_mux.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/c_src_mux.sv)         | Selects carry/input source                                                 |
-| [`data_src_mux.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/data_src_mux.sv)   | Selects data source for the datapath                                       |
-| [`reg_w_src_mux.sv`](https://github.com/joannaxju/custom-8bit-risc-processor/blob/main/processor_files/reg_w_src_mux.sv) | Selects the value written back to the register file                        |
-
----
-
-## Verification
-
-Verification was performed at both the **module level** and **processor level** using **Questa/ModelSim** simulation and waveform analysis. The SystemVerilog design was also synthesized and tested in **Intel Quartus** for FPGA development.
-
-### Module-Level Verification
-
-Individual SystemVerilog modules were tested to verify:
-
-* ALU operations and arithmetic results
-* Register-file reads and writes
-* Carry flag behavior
-* Shift and rotate operations
-* Program-counter updates
-* Instruction fetching
-* Branch and jump behavior
-* Data memory read/write operations
-* Control and datapath signal behavior
-
-### Processor-Level Verification
-
-The integrated processor was verified by executing the three target programs using dedicated testbenches:
-
-* **Program 1:** Closest and Farthest Hamming Pairs
-* **Program 2:** Closest and Farthest Arithmetic Pairs
-* **Program 3:** 16 × 16-bit Multiplication
-
-When switching between programs, the **instruction ROM contents must be updated with the corresponding machine-code file** so that the processor executes the intended program.
-
-All processor testbenches are available in the [`testbenches`](testbenches/) directory.
-
-Verification included:
-
-* Executing custom assembly programs through the complete datapath
-* Confirming correct instruction decoding and execution
-* Checking register and flag updates
-* Verifying memory reads and writes
-* Confirming branch and jump behavior
-* Comparing program outputs against expected results
-
-### FPGA Development
-
-The SystemVerilog files were imported into **Intel Quartus** for FPGA development and synthesis. The resulting hardware architecture was inspected using the Quartus **RTL Viewer**.
-
----
-
-## Key Design Challenges
-
-### Limited Branch Offset Bits
-
-The initial branch design used only **3 offset bits**, which severely limited the reachable branch distance and resulted in extensive instruction chaining—over 1,000 chained branches for each program. The offset field was expanded to **5 bits**, making better use of the available 9-bit instruction space and substantially reducing the amount of branch chaining required.
-
-### 9-bit Instruction Constraint
-
-The fixed 9-bit instruction width required careful allocation of bits between opcodes, register fields, function fields, immediate values, and branch offsets.
-
-### Hardware/Software Co-Design
-
-The ISA and assembly programs were developed together. Changes to instruction encoding directly affected the datapath, control logic, assembler, and software running on the processor.
-
-### Limited Register Encoding
-
-Different instruction formats use different register-field widths. A-type instructions use **2-bit register fields**, while B-type instructions use **3-bit register fields**, allowing access to the full eight-register file.
-
-### Multi-byte Arithmetic
-
-The 8-bit datapath required multi-byte algorithms for the 16-bit and 32-bit workloads. Carry-aware operations such as `adc` and rotate-through-carry instructions were important for implementing these algorithms.
-
-### Compact Control Flow
-
-PC-relative branching allows loops and conditional execution without requiring large absolute address fields, keeping the instruction format compact while maximizing the limited instruction width.
-
----
-
-## Tools & Technologies
-
-| Category     | Technologies                           |
-| ------------ | -------------------------------------- |
-| HDL          | SystemVerilog                          |
-| Simulation   | Questa / ModelSim                      |
-| FPGA Design  | Intel Quartus                          |
-| Hardware     | Cyclone IV FPGA                        |
-| Programming  | Assembly, C++                          |
-| Architecture | Custom RISC ISA                        |
-| Verification | RTL simulation, testbenches, waveforms |
-
----
-
-## Project Outcome
-
-Designed and implemented a complete custom 8-bit RISC processor, from ISA definition and instruction encoding through SystemVerilog RTL implementation, assembly programming, machine-code generation, simulation, and FPGA development.
-
-The project demonstrates the complete hardware/software development flow from **instruction-set design to executable programs running on a custom processor**.
+SystemVerilog, C++, Questa/ModelSim, Intel Quartus, Cyclone IV FPGA.
