@@ -37,7 +37,7 @@
 | `lb` = load byte | B | 3 bit opcode (`010`)<br>3 bit address register (`XXX`)<br>3 bit destination register (`XXX`) | # Assume R1 has `0b0001_0001`<br># Assume R2 has `0b1001_0000`<br><br>`lb R1, R2` ⇔ `010_000_001`<br><br># after lb instruction, R2 now holds mem[R1] | First operand holds the address, second receives the data. |
 | `sb` = store byte | B | 3 bit opcode (`011`)<br>3 bit source register (`XXX`)<br>3 bit address register (`XXX`) | # Assume R1 has `0b0001_0001`<br># Assume R2 has `0b1001_0000`<br><br>`sb R1, R2` ⇔ `011_000_001`<br><br># after sb instruction, mem[R2] now holds R1 | First operand is the value, second holds the address. |
 | `cmp` = compare | B | 3 bit opcode (`100`)<br>3 bit register operand (`XXX`)<br>3 bit register operand (`XXX`) | # Assume R1 has `0b0001_0001` (17)<br># Assume R2 has `0b1001_0000` (144)<br><br>`cmp R1, R2` ⇔ `100_000_001`<br><br># after cmp instruction, equal flag is set to 0 and less than flag is set to 1 (R1 < R2, unsigned) | cmp updates the less than flag based on the unsigned value of the operands. Less than is 1 when the first operand is less than the second. |
-| `addi` = add immediate | C | 3 bit opcode (`101`)<br>2 bit register operand (`XX`)<br>4 bit immediate (`XXXX`) | # Assume R1 has `0b0001_0001`<br><br>`addi R1, 3` ⇔ `101_00_0011`<br><br># after addi instruction, R1 now holds `0b0001_0100` | Immediate value is unsigned. |
+| `addi` = add immediate | C | 3 bit opcode (`101`)<br>2 bit register operand (`XX`)<br>4 bit immediate (`XXXX`) | # Assume R1 has `0b0001_0001`<br><br>`addi R1, 3` ⇔ `101_00_0011`<br><br># after addi instruction, R1 now holds `0b0001_0100` | Immediate value is unsigned. The register field reaches only R1 to R4 (see below). |
 | `shl` = shift left | D | 3 bit opcode (`110`)<br>2 bit funct (`00`)<br>1 bit not used (`0`)<br>3 bit register (`XXX`) | # Assume R1 has `0b1011_0011`<br><br># R1 = R1 << 1<br>`shl R1` ⇔ `110_00_0_000`<br><br># after shl instruction, R1 now holds `0b0110_0110` and carry flag is set to 1 | |
 | `rlc` = rotate left through carry | D | 3 bit opcode (`110`)<br>2 bit funct (`01`)<br>1 bit not used (`0`)<br>3 bit register (`XXX`) | # Assume R1 has `0b1011_0011`<br># Assume carry flag is 1<br><br># R1 = R1 << 1<br>`rlc R1` ⇔ `110_01_0_000`<br><br># after rlc instruction, R1 now holds `0b0110_0111` and carry flag is set to 1 | |
 | `shr` = shift right | D | 3 bit opcode (`110`)<br>2 bit funct (`10`)<br>1 bit not used (`0`)<br>3 bit register (`XXX`) | # Assume R1 has `0b1011_0011`<br><br># R1 = R1 >> 1<br>`shr R1` ⇔ `110_10_0_000`<br><br># after shr instruction, R1 now holds `0b0101_1001` and carry flag is set to 1 | |
@@ -86,6 +86,17 @@ In A-type instructions, only four registers are accessible: R1, R2, RL, and RM. 
 | `01` | R2 | General-purpose |
 | `10` | RL | `0b0000_0001` |
 | `11` | RM | `0b1000_0000` |
+
+### Reduced Register Encodings (2-bit, C-type)
+
+`addi` also uses a 2-bit register field, but with a different mapping from A-type. It reaches R1 to R4 only, so R5 to R8 cannot be the target of an `addi`.
+
+| **Encoding** | **Register** |
+|---|---|
+| `00` | R1 |
+| `01` | R2 |
+| `10` | R3 |
+| `11` | R4 |
 
 **R3 acts as the processor's accumulator.** A-type instructions such as `and`, `xor`, `add`, and `adc` write their result directly to R3.
 
